@@ -34,3 +34,26 @@ $config['wiki_attachments_allowed_mime'] = [
 |
 */
 $config['wiki_attachments_max_bytes'] = 10485760;
+
+/*
+|--------------------------------------------------------------------------
+| Where the files are written
+|--------------------------------------------------------------------------
+|
+| A `private/` storage URI: outside the web root, so the only way to a stored
+| file is the module's own serving method. The year/month directory and the
+| generated file name are appended by the service.
+|
+*/
+$config['wiki_attachments_storage_path'] = 'private/wiki/attachments';
+
+/*
+|--------------------------------------------------------------------------
+| Public path of an attachment
+|--------------------------------------------------------------------------
+|
+| The route the controller mounts. It carries the row id, never the name the
+| client sent.
+|
+*/
+$config['wiki_attachments_url_prefix'] = '/wiki/attachments';

@@ -7,7 +7,9 @@ backlinks are read from, and per-page attachments. The schema and its migration
 were version 0.1; **0.2 added the page service** — tree CRUD, Markdown
 rendering, revisions, rollback, diff and preview; **0.3 adds full-text search
 with the database's own engine and wikilinks with backlinks**, both maintained
-on save. The attachment upload builds on it.
+on save; **0.4 adds the attachment service** — content-checked upload against
+the configured types and size, a generated storage name, and a download that is
+an `attachment` unless the file is an image.
 
 | | | |
 |---|---|---|
@@ -16,7 +18,7 @@ on save. The attachment upload builds on it.
 | contract | `1` |
 | framework | `manager: ^2.5` |
 | tables | `wiki_pages`, `wiki_page_revisions`, `wiki_page_links`, `wiki_page_attachments`, under the declared `wiki_` prefix |
-| services | `wiki_pages_lib`, `wiki_search_lib`, `wiki_links_lib` |
+| services | `wiki_pages_lib`, `wiki_search_lib`, `wiki_links_lib`, `wiki_attachments_lib` |
 | dependencies | `league/commonmark ^2.10` (BSD-3-Clause) and `ext-mbstring` — nothing else, no search server |
 
 ## What is in here
@@ -27,15 +29,17 @@ on save. The attachment upload builds on it.
 | `composer.json` | the package. `league/commonmark` and `ext-mbstring` live **here**, never in the framework's `require`: a project that does not install the wiki does not get a Markdown parser |
 | `migrations/default/20261214173000_Wiki_schema.php` | `up()` creates the four tables with their indexes and foreign keys, `down()` drops them in reverse |
 | `migrations/default/20261214190000_Wiki_search_index.php` | the full-text index of each engine: a GIN index over a weighted `tsvector` on PostgreSQL, FTS5 plus its triggers on SQLite, FULLTEXT on MySQL/MariaDB |
+| `migrations/default/20261214200000_Wiki_page_attachment.php` | adds the soft-delete pair (`enabled`, `deleted`) to `wiki_page_attachments` |
 | `libraries/Wiki_pages_lib.php` | the page service: CRUD, move, delete, revisions, rollback, diff, render, preview, links, backlinks |
 | `libraries/Wiki_search_lib.php` | full-text search: engine detection, ranking, pagination, `reindex()`, and an honest `LIKE` fallback |
 | `libraries/Wiki_links_lib.php` | wikilinks: extraction, resolution at save, the inverse index, and the resolver the renderer uses |
 | `libraries/Wiki_plaintext_lib.php` | the plain-text projection `search_text` holds — syntax out, words in |
+| `libraries/Wiki_attachments_lib.php` | the attachment service: content-checked upload, generated storage name, download headers, soft delete |
 | `libraries/Wiki_markdown_lib.php` | the only Markdown renderer: raw HTML escaped, unsafe link schemes dropped, no setter |
 | `libraries/Wiki_wikilink_node.php` | the `[[x]]` node, its renderer and its inline parser, for the Markdown renderer |
 | `libraries/Wiki_diff_lib.php` | unified line diff of two bodies, hand-rolled because the module allows one external dependency |
-| `models/Wiki_page.php`, `models/Wiki_page_revision.php`, `models/Wiki_page_link.php` | the tables the services read and write |
-| `config/attachments.php` | the attachment policy: accepted MIME types and the largest accepted upload |
+| `models/Wiki_page.php`, `models/Wiki_page_revision.php`, `models/Wiki_page_link.php`, `models/Wiki_page_attachment.php` | the tables the services read and write |
+| `config/attachments.php` | the attachment policy: accepted MIME types, largest upload, storage root, URL prefix |
 | `tests/`, `phpunit.xml`, `phpstan.neon` | the suite and the static-analysis gate, run inside a consumer project |
 | `LICENSE` | MIT, Copyright (c) 2026 Ixaya |
 
@@ -183,6 +187,54 @@ carry `data-wiki-slug` so a different route can be rewritten client-side. The
 wikilink is a node of its own, not raw HTML, so `html_input: 'escape'` keeps
 applying to everything the author typed.
 
+## The attachment service
+
+```php
+$this->load->library('wiki/wiki_attachments_lib');
+
+$attachment = $this->wiki_attachments_lib->upload($page_id);        // reads $_FILES['userfile']
+$this->wiki_attachments_lib->url($attachment['id']);                // /wiki/attachments/12
+$this->wiki_attachments_lib->serve($attachment['id']);              // headers + bytes
+$this->wiki_attachments_lib->delete($attachment['id']);             // marks it, keeps the row and the file
+```
+
+| Method | What it does |
+|---|---|
+| `upload(int $page_id, string $field_name = 'userfile')` | validates and stores the request's file; returns the row |
+| `find(int $attachment_id, bool $include_deleted = false)` | one row, or null |
+| `list_for_page(int $page_id, bool $include_deleted = false)` | a page's attachments, oldest first |
+| `delete(int $attachment_id)` | soft delete: `deleted = 1`, `enabled = 0`, row and bytes stay |
+| `headers(array $attachment)` | the response headers, in the order they are sent |
+| `serve(int $attachment_id)` | sends those headers and then the bytes |
+| `path(array $attachment)` / `url(int $attachment_id)` | absolute path of the stored file / public path |
+| `allowed_mime_types()` / `max_bytes()` / `storage_root()` | the policy in force, read from configuration |
+
+**What is accepted is decided by the bytes.** The type comes from
+`mgr_detect_mime_from_file()`, never from the name or the client's declared
+type; a type that is not a key of `wiki_attachments_allowed_mime` is refused
+with `InvalidArgumentException` naming the detected type, so a `.php` renamed
+to `.png` is a message and a 400, not a fatal error. An accepted `text/*` file
+that carries `<?php`, `<?=`, `<script`, `<%` or `<!ENTITY` is refused too:
+`text/plain` is an allowed type, and the tag is what makes it code.
+
+**The name on disk and in the URL is not the client's.** The stored file is
+`<32 hex>.<extension from the config map>` under
+`private/wiki/attachments/<Y>/<M>/`, so the path carries no part of the original
+name and the file lives outside the web root. The public path is the row id.
+
+**The download is a download.** `headers()` always sends
+`X-Content-Type-Options: nosniff` and the row's `Content-Type`;
+`Content-Disposition` is `inline` **only** for the four raster types and
+`attachment` for everything else, PDFs included, with an ASCII `filename=` plus
+`filename*=UTF-8''`. `Content-Length` is the stored size.
+
+**A delete keeps the record.** `delete()` marks the row instead of removing it,
+and the bytes stay: a revision that links to `/wiki/attachments/12` still
+resolves to a record that says the file was removed, instead of to a dangling
+id. `find(..., include_deleted: true)` and `list_for_page(..., include_deleted:
+true)` are how a history view reads them back. Purging the bytes is a retention
+job's decision, not this service's.
+
 ## The schema
 
 ### `wiki_pages`
@@ -239,10 +291,14 @@ Indexes: primary on `id`, unique on `(from_page_id, to_slug)`, plain on
 | `file_name` | VARCHAR(255), NOT NULL | the name the uploader saw |
 | `mime_type` | VARCHAR(127), NOT NULL | as accepted by the policy |
 | `size_bytes` | unsigned INT, NOT NULL | |
-| `storage_path` | VARCHAR(350), NOT NULL | relative to the module's private storage |
+| `storage_path` | VARCHAR(350), NOT NULL | storage URI under the module's `private/` root, `<32 hex>.<ext>` |
 | `create_date` | TIMESTAMP, NULL, default now | |
+| `enabled` | unsigned SMALLINT, NOT NULL, default 1 | 0 for a removed file; the framework's soft-delete pair |
+| `deleted` | unsigned SMALLINT, NOT NULL, default 0 | 1 for a removed file; every model read filters it out |
 
-Indexes: primary on `id`, plain on `page_id`.
+Indexes: primary on `id`, plain on `page_id`. `enabled` and `deleted` arrive in
+the second migration, so a table created by the first one is upgraded rather
+than rebuilt.
 
 ## What the code using this schema must keep
 
@@ -267,6 +323,10 @@ Indexes: primary on `id`, plain on `page_id`.
 5. **Attachments obey `config/attachments.php`.** The map is authoritative in
    both directions: an undeclared MIME type is refused, and the stored extension
    comes from the map, never from the uploaded file name.
+6. **A removed attachment keeps its row.** Nothing deletes from
+   `wiki_page_attachments` except the `ON DELETE CASCADE` of its page; the
+   service marks `deleted = 1, enabled = 0`, so an old revision that links to
+   the file still has a record to resolve.
 
 Two deletes are deliberately refused by the database: a page with children
 (`parent_id`, `RESTRICT`) and a page with history (`wiki_page_revisions`,
@@ -359,6 +419,28 @@ explicitly: revisions first, then pages deepest-first, inside one transaction.
 - **2026-12-14 — a target is a slug, not a title.** Two pages may share a title,
   and a title-to-page tie-break nobody can predict is worse than asking the caller
   to slugify.
+- **2026-12-14 — an upload is accepted on its bytes, not its extension.** The
+  detected type has to be a key of the configured map, and the stored extension
+  is the map's value. A refused upload is an `InvalidArgumentException` the
+  caller answers with a message: the module has no path that turns a bad upload
+  into a fatal error.
+- **2026-12-14 — the storage name is generated, the original name is only
+  metadata.** `mgr_generate_hash(32)` plus the configured extension under
+  `private/`, so nothing a client sends reaches the path; the name the user saw
+  is kept in `file_name` for the download and is sanitised before it does.
+- **2026-12-14 — storage goes through the framework's `upload_lib->put_file()`.**
+  The module validates the content and the size itself, then hands the bytes to
+  the library, which owns the naming, path and PHP-family rules. Writing the
+  file by hand would duplicate those rules and drift from them.
+- **2026-12-14 — the soft delete is the framework's `enabled` + `deleted` pair.**
+  `MY_Model::$soft_delete` then hides removed rows from every read for free;
+  `find()`/`list_for_page()` with `include_deleted: true` read the tombstones
+  with a bound query, which is the exception the model documents.
+- **2026-12-14 — the download headers are built in the module, not borrowed from
+  `upload_lib->display_file()`.** That method re-detects the type from the file
+  and serves a PDF inline when asked; the wiki's policy is the row's validated
+  type, `inline` only for the raster types, and a header list a test can assert
+  without a live SAPI.
 
 ## Tests and static analysis
 
