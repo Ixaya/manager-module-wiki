@@ -25,6 +25,8 @@ class Wiki_pages_lib
 	protected Wiki_page_revision $revision_model;
 	protected Wiki_markdown_lib $markdown;
 	protected Wiki_diff_lib $diff;
+	protected Wiki_links_lib $links;
+	protected Wiki_search_lib $search;
 
 	public function __construct()
 	{
@@ -34,11 +36,15 @@ class Wiki_pages_lib
 		$this->CI->load->model('wiki/wiki_page_revision');
 		$this->CI->load->library('wiki/wiki_markdown_lib');
 		$this->CI->load->library('wiki/wiki_diff_lib');
+		$this->CI->load->library('wiki/wiki_links_lib');
+		$this->CI->load->library('wiki/wiki_search_lib');
 
 		$this->page_model     = $this->CI->wiki_page;
 		$this->revision_model = $this->CI->wiki_page_revision;
 		$this->markdown       = $this->CI->wiki_markdown_lib;
 		$this->diff           = $this->CI->wiki_diff_lib;
+		$this->links          = $this->CI->wiki_links_lib;
+		$this->search         = $this->CI->wiki_search_lib;
 	}
 
 	/**
@@ -81,6 +87,7 @@ class Wiki_pages_lib
 			}
 
 			$this->write_revision((int) $inserted, $body, $author_id, $reason);
+			$this->index_page((int) $inserted);
 
 			return (int) $inserted;
 		});
@@ -127,6 +134,8 @@ class Wiki_pages_lib
 				throw new RuntimeException('Wiki_pages_lib: the page could not be updated.');
 			}
 
+			$this->index_page($page_id);
+
 			return $written;
 		});
 
@@ -163,12 +172,15 @@ class Wiki_pages_lib
 		$moved_ids     = [];
 		$renames       = [];
 		foreach ($subtree as $row) {
-			$moved_ids[]                           = (int) $row['id'];
+			$moved_ids[]               = (int) $row['id'];
 			$renames[(int) $row['id']] = $new_slug . substr((string) $row['slug'], $prefix_length);
 		}
 
 		$this->require_free_slugs($renames, $moved_ids);
 
+		// No link row is touched here on purpose: a row points at the target's
+		// id, so the backlinks travel with the page and the references keep
+		// resolving without a path to rewrite. See Wiki_links_lib.
 		$this->transactional(function () use ($page_id, $parent_id, $position, $renames): void {
 			foreach ($renames as $id => $slug) {
 				$changes = ['slug' => $slug];
@@ -325,20 +337,51 @@ class Wiki_pages_lib
 	/**
 	 * The page's current body as HTML.
 	 *
+	 * Wikilinks are resolved from what the index stored at save, falling back to
+	 * the tree only for a target this page has not been saved with yet — so a
+	 * link never contradicts links() and never goes red because its target was
+	 * renamed. A missing target is a marked anchor that keeps its text.
+	 *
 	 * @throws InvalidArgumentException when the page does not exist
 	 */
 	public function render(int $page_id): string
 	{
-		$page         = $this->require_page($page_id);
+		$page          = $this->require_page($page_id);
 		$body_markdown = (string) $page['body_markdown'];
 
-		return $this->markdown->render($body_markdown);
+		return $this->markdown->render($body_markdown, $this->links->resolver_for_page($page_id));
 	}
 
 	/** A body as HTML, through the same renderer a saved page uses. */
 	public function preview(string $body_markdown): string
 	{
-		return $this->markdown->render($body_markdown);
+		return $this->markdown->render($body_markdown, $this->links->resolver($body_markdown));
+	}
+
+	/**
+	 * The pages that link to this one, from the inverse index.
+	 *
+	 * @return array<int,array{from_page_id:int,slug:string,title:string}>
+	 * @throws InvalidArgumentException when the page does not exist
+	 */
+	public function backlinks(int $page_id): array
+	{
+		$this->require_page($page_id);
+
+		return $this->links->backlinks($page_id);
+	}
+
+	/**
+	 * The links this page makes, each with the status of its last resolution.
+	 *
+	 * @return array<int,array{slug:string,label:string,exists:bool,href:?string}>
+	 * @throws InvalidArgumentException when the page does not exist
+	 */
+	public function links(int $page_id): array
+	{
+		$this->require_page($page_id);
+
+		return $this->links->outgoing($page_id);
 	}
 
 	/**
@@ -369,6 +412,26 @@ class Wiki_pages_lib
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Writes everything the page's body feeds downstream: the rows of the link
+	 * index and the plain-text projection the search index reads.
+	 *
+	 * Called inside the caller's transaction, after the body is stored, so the
+	 * index never describes an older body than the page.
+	 */
+	protected function index_page(int $page_id): void
+	{
+		$page = $this->page_model->get($page_id);
+		if ($page === null) {
+			throw new RuntimeException("Wiki_pages_lib: page {$page_id} could not be read for indexing.");
+		}
+
+		$body = (string) $page['body_markdown'];
+
+		$this->links->sync($page_id, $body);
+		$this->search->index($page_id, $body);
 	}
 
 	/** Writes the next revision of a page, inside the caller's transaction. */

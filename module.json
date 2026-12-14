@@ -1,10 +1,10 @@
 {
 	"name": "wiki",
 	"contract": 1,
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"manager": "^2.5",
 	"title": "Wiki",
-	"description": "Hierarchical Markdown pages with append-only revisions, backlinks and per-page attachments.",
+	"description": "Hierarchical Markdown pages with append-only revisions, full-text search, backlinks and per-page attachments.",
 	"license": "MIT",
 	"tables": ["wiki_"]
 }
