@@ -1,0 +1,27 @@
+parameters:
+    level: 5
+
+    paths:
+        - libraries
+        - models
+        - tests
+
+    # Paths resolve against this file (the module), so the project's own
+    # bootstrap and symbol trees are spelled from the working directory.
+    bootstrapFiles:
+        - %currentWorkingDirectory%/vendor/autoload.php
+        - %currentWorkingDirectory%/phpstan-bootstrap.php
+
+    scanDirectories:
+        - %currentWorkingDirectory%/application
+        - %currentWorkingDirectory%/vendor/ixaya/manager/system
+        - %currentWorkingDirectory%/vendor/nielbuys/framework/system
+
+    excludePaths:
+        analyse:
+            - tests/bootstrap.php
+
+    ignoreErrors:
+        # A library reaches loaded models and helpers as $this->CI->name, the
+        # same dynamism the framework's own gate ignores.
+        - identifier: property.notFound
