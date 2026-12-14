@@ -13,7 +13,7 @@ an `attachment` unless the file is an image.
 
 | | | |
 |---|---|---|
-| package | `ixaya/manager-module-wiki`, `type: manager-module` |
+| package | `ixaya/manager-module-wiki`, `type: ixaya-manager-module` |
 | module | `wiki` — the name its `module.json` declares |
 | contract | `1` |
 | framework | `manager: ^2.5` |

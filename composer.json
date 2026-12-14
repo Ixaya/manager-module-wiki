@@ -1,7 +1,7 @@
 {
 	"name": "ixaya/manager-module-wiki",
 	"description": "Wiki module for Manager: hierarchical Markdown pages, append-only revisions, backlinks and per-page attachments.",
-	"type": "manager-module",
+	"type": "ixaya-manager-module",
 	"license": "MIT",
 	"keywords": ["manager", "module", "wiki", "markdown", "commonmark"],
 	"require": {
