@@ -1,0 +1,23 @@
+{
+	"name": "ixaya/manager-module-wiki",
+	"description": "Wiki module for Manager: hierarchical Markdown pages, append-only revisions, backlinks and per-page attachments.",
+	"type": "manager-module",
+	"license": "MIT",
+	"keywords": ["manager", "module", "wiki", "markdown", "commonmark"],
+	"require": {
+		"php": "^8.2",
+		"ext-mbstring": "*",
+		"league/commonmark": "^2.10"
+	},
+	"authors": [
+		{
+			"name": "Ixaya",
+			"role": "Developer"
+		}
+	],
+	"homepage": "https://github.com/Ixaya/manager-module-wiki",
+	"support": {
+		"issues": "https://github.com/Ixaya/manager-module-wiki/issues",
+		"source": "https://github.com/Ixaya/manager-module-wiki"
+	}
+}
