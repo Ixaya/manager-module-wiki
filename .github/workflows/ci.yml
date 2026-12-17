@@ -37,6 +37,9 @@ env:
   DB_LOCALE_CI: und-u-ks-level2
   CF_ENCRYPTION_CIPHER: aes-128
   CF_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef'
+  # Nothing here is a credential. A suite that needed one would be marked
+  # `if: env.CI_SECRETS` and skipped with a visible ::notice::.
+  CI_SECRETS: ''
 
 jobs:
   syntax:
@@ -117,7 +120,7 @@ jobs:
             echo "::notice::wiki ships no .php-cs-fixer.php; no style config to enforce"
             exit 0
           fi
-          vendor/bin/php-cs-fixer fix -c "$config" --dry-run --diff
+          vendor/bin/php-cs-fixer fix --config="$config" --dry-run --diff
 
   suite:
     name: module suite (PHP ${{ matrix.php }})
@@ -198,3 +201,14 @@ jobs:
             exit 0
           fi
           MGR_PROJECT_ROOT="$PWD" vendor/bin/phpunit -c "$config" --testdox --colors=never
+
+      # The gate for a suite that would need a credential. No suite in these
+      # packages needs one, so CI_SECRETS stays empty and this step says so in
+      # the log instead of skipping something silently.
+      - name: suites that need secrets
+        if: env.CI_SECRETS != ''
+        run: echo "::error::CI_SECRETS is set but no secret-gated suite is wired in this workflow"
+
+      - name: no secret-gated suite (visible skip)
+        if: env.CI_SECRETS == ''
+        run: echo "::notice::no suite in this package needs a secret; the CI_SECRETS gate is empty and nothing is skipped behind it"
