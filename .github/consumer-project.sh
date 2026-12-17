@@ -37,11 +37,11 @@ fi
 echo "consumer: framework"
 composer require --no-interaction --no-progress --prefer-dist "ixaya/manager:^2.5"
 
-if [[ "$mode" == "suite" ]]; then
-    echo "consumer: dev tools"
-    composer require --dev --no-interaction --no-progress --prefer-dist \
-        "phpstan/phpstan:^2.1" "phpunit/phpunit:^12.0" "friendsofphp/php-cs-fixer:^3.95"
-fi
+# The gates run from the project's vendor/bin: a project that only required the
+# framework has none of them, so they are required here for both jobs.
+echo "consumer: dev tools"
+composer require --dev --no-interaction --no-progress --prefer-dist \
+    "phpstan/phpstan:^2.1" "phpunit/phpunit:^12.0" "friendsofphp/php-cs-fixer:^3.95"
 
 echo "consumer: $package as a path repository"
 composer config "repositories.$module" path "$workspace"
