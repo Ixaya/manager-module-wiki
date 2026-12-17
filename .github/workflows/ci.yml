@@ -1,0 +1,200 @@
+name: ci
+
+# ixaya2 orchestrates; it does not compile. Every gate of this package runs
+# here, never on an agent's host (8 GB, 20 bots: one Next build took it down).
+#
+# A module is not a project: `phpstan`, `php-cs-fixer` and `phpunit` all resolve
+# against a project that has the framework installed, so this workflow builds
+# that consumer project first -- framework from Packagist, its `sample/`
+# scaffold laid over it, and this package linked in from the checkout under
+# test. The evidence for a change is the URL of a green run of this workflow.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Disposable fixture database, recreated per job. No secrets in this file:
+  # nothing here is a credential and no step requires one.
+  DB_HOST: 127.0.0.1
+  DB_PORT: '5432'
+  DB_USER: manager
+  DB_PASS: manager
+  DB_NAME: manager_test
+  DB_DRIVER: postgre
+  DB_CHAR_SET: UTF8
+  DB_COLLATION: ''
+  DB_COLLATION_CI: ''
+  # PostgreSQL collation the case-insensitive columns bind to; strength 2 is
+  # what folds case (the framework's sample documents the same value).
+  DB_LOCALE_CI: und-u-ks-level2
+  CF_ENCRYPTION_CIPHER: aes-128
+  CF_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef'
+
+jobs:
+  syntax:
+    name: syntax + manifest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: php 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer:v2
+
+      - name: composer validate
+        run: composer validate --no-check-publish --no-interaction
+
+      - name: php -l over every php file
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          while IFS= read -r -d '' file; do
+            php -l "$file" > /dev/null || failed=1
+          done < <(find . -name '*.php' -not -path './vendor/*' -print0)
+          exit "$failed"
+
+  static:
+    name: phpstan + cs-fixer (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The framework floor is ^8.3; the platform it is developed on is 8.4.
+        php: ['8.3', '8.4']
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: php ${{ matrix.php }}
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, intl, pgsql, gd, fileinfo, dom, libxml, openssl, zlib, curl
+          coverage: none
+          tools: composer:v2
+
+      - name: composer cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.composer/cache
+          key: composer-${{ runner.os }}-${{ matrix.php }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: |
+            composer-${{ runner.os }}-${{ matrix.php }}-
+
+      - name: build the consumer project
+        run: bash .github/consumer-project.sh "$RUNNER_TEMP/project" static
+
+      - name: phpstan
+        shell: bash
+        working-directory: ${{ runner.temp }}/project
+        run: |
+          set -euo pipefail
+          config="vendor/ixaya/manager-module-wiki/phpstan.neon"
+          if [[ ! -f "$config" ]]; then
+            echo "::notice::wiki ships no phpstan.neon; nothing to analyse"
+            exit 0
+          fi
+          vendor/bin/phpstan analyse -c "$config" --no-progress --memory-limit=1G
+
+      - name: php-cs-fixer (dry run, must be clean)
+        shell: bash
+        working-directory: ${{ runner.temp }}/project
+        run: |
+          set -euo pipefail
+          config="vendor/ixaya/manager-module-wiki/.php-cs-fixer.php"
+          if [[ ! -f "$config" ]]; then
+            echo "::notice::wiki ships no .php-cs-fixer.php; no style config to enforce"
+            exit 0
+          fi
+          vendor/bin/php-cs-fixer fix -c "$config" --dry-run --diff
+
+  suite:
+    name: module suite (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.3', '8.4']
+
+    # The module's suite is an integration suite: it boots the project's
+    # framework and runs against a real database, whose schema is the
+    # framework's own migrations plus the module's.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: manager
+          POSTGRES_PASSWORD: manager
+          POSTGRES_DB: manager_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U manager -d manager_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: php ${{ matrix.php }}
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, intl, pgsql, gd, fileinfo, dom, libxml, openssl, zlib, curl
+          coverage: none
+          tools: composer:v2
+
+      - name: composer cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.composer/cache
+          key: composer-suite-${{ runner.os }}-${{ matrix.php }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: |
+            composer-suite-${{ runner.os }}-${{ matrix.php }}-
+
+      # The service healthcheck holds the steps, but an open port is not a
+      # database that answers: prove a connection before migrating.
+      - name: wait for postgres
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if php -r '$c = @pg_connect("host=127.0.0.1 port=5432 dbname=manager_test user=manager password=manager"); exit($c ? 0 : 1);'; then
+              echo "postgres answered after ${attempt} attempt(s)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "postgres did not accept a connection in 60s" >&2
+          exit 1
+
+      - name: build the consumer project
+        run: bash .github/consumer-project.sh "$RUNNER_TEMP/project" suite
+
+      - name: create the schema
+        working-directory: ${{ runner.temp }}/project
+        run: bash bin/cli_run.sh manager/tools migrate
+
+      - name: phpunit
+        shell: bash
+        working-directory: ${{ runner.temp }}/project
+        run: |
+          set -euo pipefail
+          config="vendor/ixaya/manager-module-wiki/phpunit.xml"
+          if [[ ! -f "$config" ]]; then
+            echo "::notice::wiki ships no phpunit.xml; no suite to run"
+            exit 0
+          fi
+          MGR_PROJECT_ROOT="$PWD" vendor/bin/phpunit -c "$config" --testdox --colors=never
